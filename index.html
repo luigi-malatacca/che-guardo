@@ -195,7 +195,7 @@ function save(){store.set(LS,JSON.stringify({key:S.key,demo:S.demo,profiles:S.pr
 const P=()=>S.profiles.find(p=>p.id===S.cur)||S.profiles[0];
 let who=false;try{who=sessionStorage.getItem('cheguardo:who')==='1'}catch(e){}
 
-const U={tab:'explore',ex:{type:'movie',sort:'popularity.desc',genre:'',only:null,page:0,pages:1,items:[]},q:'',res:[],lf:'todo',lt:'all',svcq:''};
+const U={tab:'explore',ex:{type:'movie',sort:'popularity.desc',genre:'',only:null,page:0,pages:1,items:[]},q:'',res:[],lf:'todo',lt:'all',svcq:'',sf:'it'};
 
 /* ---------- utilità ---------- */
 const $=s=>document.querySelector(s);
@@ -286,6 +286,7 @@ function readWatch(w){
  return{flat:uniq(ids(w.flatrate)),free:uniq([...ids(w.free),...ids(w.ads)]),rent:uniq(ids(w.rent)),buy:uniq(ids(w.buy)),link:w.link||''};
 }
 const WC=new Map();
+async function withWatch(items){return Promise.all(items.map(async i=>{try{i.w=await watchOf(i.type,i.id)}catch(e){i.w=undefined}return i}))}
 async function watchOf(type,id){
  const k=type+':'+id;if(WC.has(k))return WC.get(k);
  let w;
@@ -312,6 +313,7 @@ function card(it){
  const e=P().list[it.type+':'+it.id];
  let extra='';
  if(e){extra=`<span class="st ${e.status}">${ST[e.status]}</span>`}
+ else if(it.w&&!inIT(it.w)){extra='<span class="st">Non in Italia</span>'}
  let prog='';
  if(e&&it.type==='tv'&&e.total){prog=`<span class="bar"><i style="width:${Math.round(e.eps.length/e.total*100)}%"></i></span>`}
  return `<button class="card" data-act="open" data-v="${it.type}:${it.id}">${poster(it)}<span class="bd" data-badge="${it.type}:${it.id}"></span>${extra}${prog}<span class="ct">${esc(it.title)}</span><span class="cy">${esc(it.year||'')}${it.type==='tv'?' · Serie':' · Film'}</span></button>`;
@@ -386,7 +388,10 @@ function drawExplore(){
 async function loadExplore(reset){
  const x=U.ex,el=$('#exres');
  if(reset){x.items=[];x.page=0;if(el)el.innerHTML='<div class="load">Carico…</div>'}
- try{const r=await discover(x.type,{...x,page:x.page+1});x.page++;x.pages=r.pages;const seen=new Set(x.items.map(i=>i.id));x.items=x.items.concat(r.items.filter(i=>!seen.has(i.id)))}
+ try{const r=await discover(x.type,{...x,page:x.page+1});x.page++;x.pages=r.pages;const seen=new Set(x.items.map(i=>i.id));
+  const ids=x.only?[x.only]:P().services;const fresh=await withWatch(r.items.filter(i=>!seen.has(i.id)));
+  x.items=x.items.concat(fresh.filter(i=>!i.w||[...i.w.flat,...i.w.free].some(id=>ids.includes(id))));
+  if(x.items.length<12&&x.page<x.pages&&x.page<6)return loadExplore(false)}
  catch(e){if(el)el.innerHTML=errBox(e,'exretry');return}
  drawExplore();
 }
@@ -394,21 +399,28 @@ async function loadExplore(reset){
 function renderSearch(v){
  v.innerHTML=`${demoNote()}<div class="sec"><h2>Cerca un film o una serie</h2></div>
  <input id="q" type="search" enterkeyhint="search" placeholder="Titolo…" autocomplete="off" data-in="q" value="${esc(U.q)}">
+ <div class="scroll row" id="sf"></div>
  <div id="res" style="margin-top:16px"></div>`;
  drawSearch();
  setTimeout(()=>{if(!U.q)$('#q')?.focus()},50);
 }
+const SF=[['it','Disponibili in Italia'],['mine','Sui miei abbonamenti'],['all','Tutti']];
+const inIT=w=>w&&(w.flat.length+w.free.length+w.rent.length+w.buy.length)>0;
+const onMine=w=>w&&[...w.flat,...w.free].some(id=>P().services.includes(id));
 function drawSearch(){
  const el=$('#res');if(!el)return;
+ const f=$('#sf');if(f)f.innerHTML=SF.map(([k,l])=>`<button class="chip ${U.sf===k?'on':''}" data-act="sf" data-v="${k}">${l}</button>`).join('');
  if(!U.q.trim()){el.innerHTML='<div class="empty">Scrivi un titolo: ti dico se è su uno dei tuoi abbonamenti. Il logo arancione in alto a sinistra indica dove lo trovi incluso.</div>';return}
- el.innerHTML=U.res.length?`<div class="grid">${U.res.map(card).join('')}</div>`:'<div class="empty">Nessun risultato.</div>';
- badges(U.res);
+ const list=U.res.filter(i=>U.sf==='all'||!i.w&&i.w!==null||(U.sf==='it'?inIT(i.w):onMine(i.w)));
+ const hid=U.res.length-list.length;
+ el.innerHTML=(list.length?`<div class="grid">${list.map(card).join('')}</div>`:`<div class="empty">${U.res.length?(U.sf==='mine'?'Nessun risultato sui tuoi abbonamenti.':'Nessun risultato disponibile in Italia.'):'Nessun risultato.'}</div>`)+(hid&&U.sf!=='all'?`<p class="foot" style="text-align:center">${hid} ${hid===1?'titolo nascosto':'titoli nascosti'}. <button data-act="sf" data-v="all" style="color:var(--or2);font-weight:700">Mostra tutti</button></p>`:'');
+ badges(list);
 }
 let qt;
 function onQuery(q){U.q=q;clearTimeout(qt);qt=setTimeout(async()=>{
  if(!q.trim()){U.res=[];return drawSearch()}
  const el=$('#res');if(el&&!U.res.length)el.innerHTML='<div class="load">Cerco…</div>';
- try{const r=await search(q);if(U.q===q){U.res=r;drawSearch()}}catch(e){if(el)el.innerHTML=errBox(e,'qretry')}
+ try{const r=await withWatch((await search(q)).slice(0,20));if(U.q===q){U.res=r;drawSearch()}}catch(e){if(el)el.innerHTML=errBox(e,'qretry')}
 },350)}
 
 function renderList(v){
@@ -489,7 +501,7 @@ function renderMe(v){
  </div>
  <div class="sec"><h2>Installala su iPhone</h2></div>
  <div class="box"><ol class="steps" style="margin:0"><li>Apri questa pagina con <b>Safari</b></li><li>Tocca il pulsante <b>Condividi</b> (il quadrato con la freccia)</li><li>Scegli <b>Aggiungi alla schermata Home</b></li></ol></div>
- <p class="foot">Questo prodotto usa le API di TMDB ma non è approvato né certificato da TMDB. Dati sulle piattaforme forniti da JustWatch tramite TMDB. Uso personale.</p>`;
+ <p class="foot">Questo prodotto usa le API di TMDB ma non è approvato né certificato da TMDB. Dati sulle piattaforme forniti da JustWatch tramite TMDB. Uso personale. Versione alpha 0.2.</p>`;
 }
 
 /* ---------- scheda dettaglio ---------- */
@@ -557,6 +569,7 @@ const ACT={
  more(b,el){el.textContent='Carico…';loadExplore(false)},
  surprise(){const l=U.ex.items;if(!l.length)return toast('Niente da scegliere con questi filtri');const it=shuffle(l);openDetail(it.type+':'+it.id)},
  lf(v){U.lf=v;render()},
+ sf(v){U.sf=v;drawSearch()},
  lt(v){U.lt=v;render()},
  pick(){const l=Object.values(P().list).filter(e=>e.status!=='done');if(l.length){const e=shuffle(l);openDetail(e.type+':'+e.id)}},
  add(){const d=CUR,p=P();p.list[d.type+':'+d.id]={type:d.type,id:d.id,title:d.title,year:d.year,poster:d.poster,status:'todo',rating:0,eps:[],total:d.seasons.reduce((a,s)=>a+s.count,0),added:Date.now()};save();drawDetail();toast('Aggiunto alla lista')},
